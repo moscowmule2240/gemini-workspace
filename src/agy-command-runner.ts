@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { commandBaseEnv } from "./command-env.js";
 import { createWriteStream, existsSync, mkdirSync, writeFileSync, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
@@ -344,7 +345,7 @@ export interface SessionTaskContext {
 
 function buildCommandEnv(workspace: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...commandBaseEnv(),
     PWD: workspace,
     TERM: "dumb",
     COLUMNS: "80",

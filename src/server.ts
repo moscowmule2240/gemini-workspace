@@ -10,9 +10,7 @@ import { resourceUrlFromServerUrl } from "@modelcontextprotocol/sdk/shared/auth-
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ActivityStore } from "./activity-store.js";
-import { createActivityWebRouter, WORKSPACE_WEB_PATH } from "./activity-web.js";
 import { AgyBridge, buildServerInstructions, type BridgeToolCallResult } from "./agy-bridge.js";
-import { CodeModeManager, codeModeToolDefinitions } from "./code-mode.js";
 import { callFastTool, fastToolDefinitions, isFastTool } from "./fast-tools.js";
 import { loadConfig, type ServerConfig } from "./config.js";
 import { logEvent, requestIp, requestPath } from "./logger.js";
@@ -36,6 +34,8 @@ export async function createServer(
   config: ServerConfig = loadConfig(),
   options: CreateServerOptions = {},
 ): Promise<RunningServer> {
+  validateHttpOAuthConfig(config);
+
   const app = express();
   if (config.logging.trustProxy !== false) {
     app.set("trust proxy", config.logging.trustProxy);
@@ -86,24 +86,25 @@ export async function createServer(
     await bridge.start();
   }
 
-  const codeMode = config.codeMode.enabled
-    ? new CodeModeManager(bridge, config.agy.holdMs)
-    : undefined;
-
-  const activityStore = config.activity.enabled || config.ui.enabled
+  // Hardened for public exposure: code mode (node:vm in the server process) and the /web UI are
+  // never mounted, whatever the config says.
+  const activityStore = config.activity.enabled
     ? new ActivityStore(config.stateDir, config.activity.maxCalls)
     : undefined;
 
   const discoveredSkills = discoverLocalSkills(config.skills);
   const instructions = buildServerInstructions(config.agy.holdMs, {
     skillsSection: formatSkillsForInstructions(discoveredSkills),
-    codeModeEnabled: Boolean(codeMode),
+    codeModeEnabled: false,
   });
   const cachedAllTools = [
     ...(await bridge.listTools()),
     ...fastToolDefinitions(),
-    ...(codeMode ? codeModeToolDefinitions(config.agy.holdMs) : []),
   ];
+
+  // The MCP SDK reads client credentials from the form body only (client_secret_post); accept
+  // client_secret_basic as well, since the connector's choice is not documented.
+  app.use(["/token", "/revoke"], express.urlencoded({ extended: false }), clientSecretBasicToPost);
 
   app.use(
     mcpAuthRouter({
@@ -116,17 +117,6 @@ export async function createServer(
     }),
   );
 
-  if (config.ui.enabled && activityStore) {
-    app.use(
-      WORKSPACE_WEB_PATH,
-      createActivityWebRouter({
-        ownerToken: config.oauth.ownerToken,
-        activity: activityStore,
-        activeMcpSessions: () => bridge.activeSessionCount(),
-      }),
-    );
-  }
-
   app.get("/healthz", (_req, res) => {
     res.json({
       ok: true,
@@ -134,8 +124,8 @@ export async function createServer(
       version: GEMINI_WORKSPACE_VERSION,
       activeSessions: bridge.activeSessionCount(),
       skillsCount: discoveredSkills.length,
-      codeMode: Boolean(codeMode),
-      webUi: config.ui.enabled,
+      codeMode: false,
+      webUi: false,
     });
   });
 
@@ -198,9 +188,7 @@ export async function createServer(
         const t0 = Date.now();
         let result: BridgeToolCallResult;
         try {
-          if (codeMode?.isCodeModeTool(name)) {
-            result = await codeMode.callTool(incomingSessionId, name, toolArgs);
-          } else if (isFastTool(name)) {
+          if (isFastTool(name)) {
             result = await callFastTool(name, toolArgs);
           } else {
             result = await bridge.callTool(incomingSessionId, name, toolArgs);
@@ -218,7 +206,7 @@ export async function createServer(
         }
 
         const durationMs = Date.now() - t0;
-        if (codeMode?.isCodeModeTool(name) || isFastTool(name)) {
+        if (isFastTool(name)) {
           logEvent(config.logging, "info", "tool_call", {
             tool: name,
             mcpSessionId: (incomingSessionId ?? "stateless").slice(0, 12),
@@ -284,7 +272,6 @@ export async function createServer(
     bridge,
     close: () => {
       closePromise ??= (async () => {
-        await codeMode?.close();
         if (ownsBridge) {
           await bridge.close();
         }
@@ -331,12 +318,9 @@ if (await isMainModule()) {
   const httpServer = app.listen(config.listenPort, config.host, () => {
     console.log(`gemini-workspace listening on http://${config.host}:${config.listenPort}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
-    if (config.ui.enabled) {
-      console.log(`activity web ui: ${config.publicBaseUrl}${WORKSPACE_WEB_PATH}/`);
-    }
     console.log(`agy binary: ${config.agy.bin}`);
     console.log(`agy workspace: ${config.agy.workspace}`);
-    console.log(`code mode: ${config.codeMode.enabled ? "enabled" : "disabled"}`);
+    console.log("code mode: disabled (hardened)");
     console.log(`exposed agy tools: ${config.agy.exposedTools.join(", ")}`);
   });
 
@@ -353,4 +337,53 @@ if (await isMainModule()) {
   };
   process.once("SIGINT", handleShutdown);
   process.once("SIGTERM", handleShutdown);
+}
+
+// Static client secrets are limited to unreserved characters, so form-urlencoding (RFC 6749 2.3.1)
+// never changes them and both Basic styles (encoded or raw) carry the same value.
+const STATIC_CLIENT_SECRET_RE = /^[A-Za-z0-9._~-]{32,}$/;
+
+function validateHttpOAuthConfig(config: ServerConfig): void {
+  const oauth = config.oauth;
+  if (oauth.allowedRedirectUris.length === 0) {
+    throw new Error("oauth.allowedRedirectUris must list the exact redirect URIs of the OAuth client");
+  }
+  if (!oauth.staticClient && !oauth.dynamicRegistration) {
+    throw new Error("Configure oauth.staticClient or enable oauth.dynamicRegistration, or no client can connect");
+  }
+  if (oauth.staticClient && !STATIC_CLIENT_SECRET_RE.test(oauth.staticClient.clientSecret)) {
+    throw new Error(
+      "GEMINI_WORKSPACE_OAUTH_CLIENT_SECRET must be at least 32 characters of [A-Za-z0-9._~-] when oauth.staticClient is configured",
+    );
+  }
+}
+
+function decodeFormComponent(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value.replaceAll("+", " "));
+  } catch {
+    return undefined;
+  }
+}
+
+function clientSecretBasicToPost(req: Request, res: Response, next: NextFunction): void {
+  const header = req.header("authorization") ?? "";
+  const match = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header);
+  if (!match || !req.body || typeof req.body !== "object") {
+    next();
+    return;
+  }
+
+  const decoded = Buffer.from(match[1]!, "base64").toString("utf8");
+  const separator = decoded.indexOf(":");
+  const clientId = separator > 0 ? decodeFormComponent(decoded.slice(0, separator)) : undefined;
+  const clientSecret = separator > 0 ? decodeFormComponent(decoded.slice(separator + 1)) : undefined;
+  if (clientId === undefined || clientSecret === undefined) {
+    res.status(400).json({ error: "invalid_client", error_description: "Malformed Basic client credentials" });
+    return;
+  }
+
+  if (req.body.client_id === undefined) req.body.client_id = clientId;
+  if (req.body.client_id === clientId && req.body.client_secret === undefined) req.body.client_secret = clientSecret;
+  next();
 }

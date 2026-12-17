@@ -15,7 +15,10 @@ const oauthConfig = {
   refreshTokenTtlSeconds: 2592000,
   scopes: ["gemini-workspace"],
   allowedResourceUrls: ["https://tunnel.example.com/v1/mcp/tunnel_123"],
-  allowedRedirectHosts: ["chatgpt.com"],
+  allowedRedirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+  dynamicRegistration: true,
+  maxDynamicClients: 100,
+  staticClient: null,
 };
 
 const mcpUrl = new URL("https://agent.example.com/mcp");
@@ -90,9 +93,9 @@ function testPersistenceAndTokenHashing(stateDir: string): void {
   const accessToken = "access-token-example";
   const refreshToken = "refresh-token-example";
   const firstStore = new SqliteOAuthStore(stateDir);
-  const firstClients = new SqliteOAuthClientsStore(firstStore, oauthConfig.allowedRedirectHosts);
+  const firstClients = new SqliteOAuthClientsStore(firstStore, oauthConfig);
 
-  const client = firstClients.registerClient({
+  const client = firstClients.registerClient!({
     redirect_uris: [redirectUri],
     client_name: "ChatGPT",
   });
@@ -151,7 +154,7 @@ function testPersistenceAndTokenHashing(stateDir: string): void {
 function testExpiredTokenCleanup(stateDir: string): void {
   const store = new SqliteOAuthStore(stateDir);
 
-  const client = new SqliteOAuthClientsStore(store, oauthConfig.allowedRedirectHosts).registerClient({
+  const client = new SqliteOAuthClientsStore(store, oauthConfig).registerClient!({
     redirect_uris: [redirectUri],
   });
 
@@ -178,7 +181,7 @@ function testTransactionalTokenRotation(stateDir: string): void {
   const store = new SqliteOAuthStore(stateDir);
 
   try {
-    const client = new SqliteOAuthClientsStore(store, oauthConfig.allowedRedirectHosts).registerClient({
+    const client = new SqliteOAuthClientsStore(store, oauthConfig).registerClient!({
       redirect_uris: [redirectUri],
     });
 
@@ -327,7 +330,7 @@ async function testProviderRestartRotationAndRevocation(stateDir: string): Promi
 
 async function testRefreshResourcePolicy(stateDir: string): Promise<void> {
   const store = new SqliteOAuthStore(stateDir);
-  const client = store.registerClient({ redirect_uris: [redirectUri] }, oauthConfig.allowedRedirectHosts);
+  const client = store.registerClient({ redirect_uris: [redirectUri] }, oauthConfig.allowedRedirectUris);
 
   for (const [token, resource] of [["canonical", mcpUrl.href], ["missing", undefined]] as const) {
     store.saveRefreshToken(hashToken(token), {

@@ -91,7 +91,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       refreshTokenGraceSeconds: stored.oauth.refreshTokenGraceSeconds,
       scopes: canonicalScopes(stored.oauth.scopes),
       allowedResourceUrls: stored.oauth.allowedResourceUrls,
-      allowedRedirectHosts: stored.oauth.allowedRedirectHosts,
+      allowedRedirectUris: stored.oauth.allowedRedirectUris.map((uri) => new URL(uri).href),
+      dynamicRegistration: stored.oauth.dynamicRegistration,
+      maxDynamicClients: stored.oauth.maxDynamicClients,
+      // The secret is checked only when the HTTP server starts (createServer); stdio and doctor do not need it.
+      staticClient: stored.oauth.staticClient
+        ? {
+          clientId: stored.oauth.staticClient.clientId,
+          clientSecret: env.GEMINI_WORKSPACE_OAUTH_CLIENT_SECRET?.trim() ?? "",
+        }
+        : null,
     },
     allowedHosts: normalizeAllowedHosts(derivedAllowedHosts),
     publicBaseUrl,

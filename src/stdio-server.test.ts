@@ -33,7 +33,10 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
       refreshTokenGraceSeconds: 300,
       scopes: ["gemini-workspace"],
       allowedResourceUrls: [],
-      allowedRedirectHosts: ["localhost", "127.0.0.1"],
+      allowedRedirectUris: ["http://127.0.0.1/callback"],
+      dynamicRegistration: true,
+      maxDynamicClients: 100,
+      staticClient: null,
     },
     agy: {
       bin: "/nonexistent/agy-binary-not-required",

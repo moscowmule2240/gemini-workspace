@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { commandBaseEnv } from "../../command-env.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -861,7 +862,7 @@ export function withNonInteractiveGitEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  const result: NodeJS.ProcessEnv = { ...baseEnv };
+  const result: NodeJS.ProcessEnv = commandBaseEnv(baseEnv);
   if (!hasDefinedEnvKey(baseEnv, "GIT_TERMINAL_PROMPT", platform)) {
     result.GIT_TERMINAL_PROMPT = "0";
   }

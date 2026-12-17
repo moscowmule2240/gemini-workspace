@@ -44,11 +44,12 @@ const skillsConfigSchema = z.object({
 }).passthrough().prefault({});
 
 const codeModeConfigSchema = z.object({
+  // Only the stdio server reads this; the HTTP server never mounts code mode.
   enabled: z.boolean().default(true),
 }).passthrough().prefault({});
 
 const uiConfigSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
 }).passthrough().prefault({});
 
 const activityConfigSchema = z.object({
@@ -76,15 +77,14 @@ const oauthConfigSchema = z.object({
       || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
   }, "Resource URLs must use HTTPS, or HTTP on localhost, 127.0.0.1, or [::1]"))
     .default([]),
-  allowedRedirectHosts: z.array(z.string().trim().min(1)).min(1).default([
-    "gemini.google.com",
-    "oauth-redirect.googleusercontent.com",
-    "oauth-redirect-sandbox.googleusercontent.com",
-    "oauth-redirect-test.googleusercontent.com",
-    "chatgpt.com",
-    "localhost",
-    "127.0.0.1",
-  ]),
+  // Exact redirect URIs (normalized by URL), never host patterns: shared redirect hosts such as
+  // oauth-redirect.googleusercontent.com serve other Google projects too.
+  allowedRedirectUris: z.array(z.string().trim().url().refine((value) => URL.parse(value)?.protocol === "https:",
+    "Redirect URIs must use HTTPS")).default([]),
+  dynamicRegistration: z.boolean().default(false),
+  maxDynamicClients: z.number().int().min(1).max(100).default(3),
+  // The secret comes from GEMINI_WORKSPACE_OAUTH_CLIENT_SECRET, never from the config file.
+  staticClient: z.object({ clientId: z.string().trim().min(1) }).nullable().default(null),
 }).passthrough().prefault({});
 
 /**

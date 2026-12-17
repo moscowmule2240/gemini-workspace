@@ -26,18 +26,13 @@ export interface PersistedTokenPair {
   refreshToken: PersistedRefreshTokenRecord;
 }
 
-function redirectHostAllowed(redirectUri: string, allowedHosts: string[]): boolean {
-  let parsed: URL;
+function normalizedUri(value: string): string | undefined {
+  return URL.parse(value)?.href;
+}
 
-  try {
-    parsed = new URL(redirectUri);
-  } catch {
-    return false;
-  }
-
-  if (["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) return true;
-
-  return allowedHosts.includes(parsed.hostname);
+function redirectUriAllowed(redirectUri: string, allowedRedirectUris: string[]): boolean {
+  const normalized = normalizedUri(redirectUri);
+  return normalized !== undefined && allowedRedirectUris.some((allowed) => normalizedUri(allowed) === normalized);
 }
 
 export class SqliteOAuthStore {
@@ -78,10 +73,18 @@ export class SqliteOAuthStore {
 
   registerClient(
     client: Omit<OAuthClientInformationFull, "client_id" | "client_id_issued_at">,
-    allowedRedirectHosts: string[],
+    allowedRedirectUris: string[],
+    maxClients = Number.POSITIVE_INFINITY,
   ): OAuthClientInformationFull {
-    if (!client.redirect_uris.every((uri) => redirectHostAllowed(String(uri), allowedRedirectHosts))) {
+    if (!client.redirect_uris.every((uri) => redirectUriAllowed(String(uri), allowedRedirectUris))) {
       throw new InvalidRequestError("Client redirect_uri is not allowed for this Gemini Workspace server");
+    }
+
+    const registeredCount = (this.database.sqlite
+      .prepare("select count(*) as n from oauth_clients where coalesce(json_extract(client_json, '$.gemini_workspace_static'), 0) = 0")
+      .get() as { n: number }).n;
+    if (registeredCount >= maxClients) {
+      throw new InvalidRequestError("Too many registered clients for this Gemini Workspace server");
     }
 
     const now = Math.floor(Date.now() / 1000);
@@ -100,6 +103,15 @@ export class SqliteOAuthStore {
       .run(registered.client_id, JSON.stringify(registered), now);
 
     return registered;
+  }
+
+  upsertClient(client: OAuthClientInformationFull): void {
+    this.database.sqlite
+      .prepare(
+        `insert into oauth_clients (client_id, client_json, issued_at) values (?, ?, ?)
+         on conflict(client_id) do update set client_json = excluded.client_json`,
+      )
+      .run(client.client_id, JSON.stringify(client), client.client_id_issued_at ?? Math.floor(Date.now() / 1000));
   }
 
   saveAccessToken(tokenHash: string, record: PersistedAccessTokenRecord): void {
@@ -212,20 +224,67 @@ export class SqliteOAuthStore {
   }
 }
 
+const STATIC_CLIENT_MARKER = "gemini_workspace_static";
+
+export interface OAuthClientPolicy {
+  allowedRedirectUris: string[];
+  dynamicRegistration: boolean;
+  maxDynamicClients: number;
+  staticClient: { clientId: string; clientSecret: string } | null;
+}
+
 export class SqliteOAuthClientsStore implements OAuthRegisteredClientsStore {
+  // The MCP SDK mounts /register only when this method exists, so it is left undefined when
+  // dynamic registration is off.
+  readonly registerClient?: (
+    client: Omit<OAuthClientInformationFull, "client_id" | "client_id_issued_at">,
+  ) => OAuthClientInformationFull;
+
   constructor(
     private readonly store: SqliteOAuthStore,
-    private readonly allowedRedirectHosts: string[],
-  ) {}
+    private readonly policy: OAuthClientPolicy,
+  ) {
+    if (policy.staticClient) {
+      // Tokens reference oauth_clients by foreign key, so the static client needs a row; the secret
+      // stays out of it and is merged back from memory in getClient.
+      const { client_secret: _secret, ...withoutSecret } = this.staticClientInfo(policy.staticClient);
+      // Marked so the SQLite path never returns it (without its secret it would pass as a public client).
+      this.store.upsertClient({ ...withoutSecret, [STATIC_CLIENT_MARKER]: true } as OAuthClientInformationFull);
+    }
 
-  getClient(clientId: string): OAuthClientInformationFull | undefined {
-    return this.store.getClient(clientId);
+    if (policy.dynamicRegistration) {
+      this.registerClient = (client) =>
+        this.store.registerClient(client, policy.allowedRedirectUris, policy.maxDynamicClients);
+    }
   }
 
-  registerClient(
-    client: Omit<OAuthClientInformationFull, "client_id" | "client_id_issued_at">,
-  ): OAuthClientInformationFull {
-    return this.store.registerClient(client, this.allowedRedirectHosts);
+  getClient(clientId: string): OAuthClientInformationFull | undefined {
+    const staticClient = this.policy.staticClient;
+    if (staticClient && clientId === staticClient.clientId) {
+      return this.staticClientInfo(staticClient);
+    }
+
+    // Clients stored under an earlier policy stay in SQLite; refuse them unless the current policy
+    // still admits them (dynamic registration on, every redirect URI still listed).
+    if (!this.policy.dynamicRegistration) return undefined;
+    const stored = this.store.getClient(clientId);
+    if (!stored || (stored as Record<string, unknown>)[STATIC_CLIENT_MARKER] === true) return undefined;
+    if (!stored.redirect_uris.every((uri) => redirectUriAllowed(String(uri), this.policy.allowedRedirectUris))) {
+      return undefined;
+    }
+    return stored;
+  }
+
+  private staticClientInfo(staticClient: { clientId: string; clientSecret: string }): OAuthClientInformationFull {
+    return {
+      client_id: staticClient.clientId,
+      client_secret: staticClient.clientSecret,
+      client_name: "Gemini",
+      redirect_uris: this.policy.allowedRedirectUris,
+      token_endpoint_auth_method: "client_secret_post",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    };
   }
 }
 

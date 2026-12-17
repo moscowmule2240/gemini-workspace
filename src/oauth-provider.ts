@@ -19,7 +19,10 @@ export interface OAuthConfig {
   refreshTokenGraceSeconds?: number;
   scopes: string[];
   allowedResourceUrls: string[];
-  allowedRedirectHosts: string[];
+  allowedRedirectUris: string[];
+  dynamicRegistration: boolean;
+  maxDynamicClients: number;
+  staticClient: { clientId: string; clientSecret: string } | null;
 }
 
 interface AuthorizationCodeRecord {
@@ -29,6 +32,12 @@ interface AuthorizationCodeRecord {
 }
 
 const CODE_TTL_MS = 5 * 60 * 1000;
+
+// The owner password is the only secret between the public internet and a shell. Failures are
+// counted for the whole server, not per IP or client: there is a single owner, and addresses seen
+// behind the tunnel cannot be trusted.
+export const OWNER_TOKEN_MAX_FAILURES = 10;
+export const OWNER_TOKEN_WINDOW_MS = 15 * 60_000;
 
 function randomToken(): string {
   return randomBytes(32).toString("base64url");
@@ -130,6 +139,7 @@ const TOKEN_CACHE_MAX_ENTRIES = 256;
 export class SingleUserOAuthProvider implements OAuthServerProvider {
   readonly clientsStore: OAuthRegisteredClientsStore;
   private readonly codes = new Map<string, AuthorizationCodeRecord>();
+  private ownerTokenFailures: number[] = [];
   private readonly tokenCache = new Map<string, { record: PersistedAccessTokenRecord; cachedAtMs: number }>();
   private readonly oauthStore: SqliteOAuthStore;
   private readonly resourceServerUrl: URL;
@@ -145,7 +155,12 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       config.allowedResourceUrls.map((url) => resourceUrlFromServerUrl(url).href),
     );
     this.oauthStore = new SqliteOAuthStore(stateDir, config.refreshTokenGraceSeconds ?? 0);
-    this.clientsStore = new SqliteOAuthClientsStore(this.oauthStore, config.allowedRedirectHosts);
+    this.clientsStore = new SqliteOAuthClientsStore(this.oauthStore, {
+      allowedRedirectUris: config.allowedRedirectUris,
+      dynamicRegistration: config.dynamicRegistration,
+      maxDynamicClients: config.maxDynamicClients,
+      staticClient: config.staticClient,
+    });
   }
 
   async authorize(
@@ -177,9 +192,28 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       return;
     }
 
+    const now = Date.now();
+    this.ownerTokenFailures = this.ownerTokenFailures.filter((at) => now - at < OWNER_TOKEN_WINDOW_MS);
+
+    if (this.ownerTokenFailures.length >= OWNER_TOKEN_MAX_FAILURES) {
+      res.status(429).setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(
+        formHtml({
+          error: "Too many failed attempts. Try again later.",
+          clientName: client.client_name ?? client.client_id,
+          scopes: params.scopes ?? this.config.scopes,
+          resource: params.resource,
+          fields: authorizationFormFields(client, params),
+        }),
+      );
+
+      return;
+    }
+
     const providedToken = String(res.req.body?.owner_token ?? "");
 
     if (!safeEquals(providedToken, this.config.ownerToken)) {
+      this.ownerTokenFailures.push(now);
       res.status(401).setHeader("Content-Type", "text/html; charset=utf-8");
       res.send(
         formHtml({
@@ -298,6 +332,11 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
     }
 
     if (!record || record.expiresAt < nowSec) {
+      throw new InvalidTokenError("Invalid or expired access token");
+    }
+
+    // A token outlives its client's admission: refuse it once the current policy no longer admits the client.
+    if (!(await this.clientsStore.getClient(record.clientId))) {
       throw new InvalidTokenError("Invalid or expired access token");
     }
 

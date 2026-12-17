@@ -15,7 +15,10 @@ const baseConfig: OAuthConfig = {
   refreshTokenTtlSeconds: 2592000,
   scopes: ["gemini-workspace", "read"],
   allowedResourceUrls: ["https://tunnel.example.com/v1/mcp/tunnel_123"],
-  allowedRedirectHosts: ["chatgpt.com"],
+  allowedRedirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+  dynamicRegistration: true,
+  maxDynamicClients: 100,
+  staticClient: null,
 };
 
 const serverUrl = new URL("https://agent.example.com/mcp");
