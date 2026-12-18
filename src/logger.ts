@@ -75,7 +75,15 @@ export function requestIp(req: Request, trustProxy: TrustProxyMode): string | un
 }
 
 export function requestPath(req: Request): string {
-  return req.path || req.url.split("?")[0] || req.url;
+  // originalUrl keeps the mount path that routers strip from req.path (/token logged as "/"). Keep the
+  // request target as sent; only an absolute-form target (http://host/mcp) is reduced to its path.
+  const target = req.originalUrl || req.url;
+  if (target.startsWith("/")) return target.split("?")[0] || target;
+  try {
+    return new URL(target).pathname;
+  } catch {
+    return req.path || target;
+  }
 }
 
 export function commandPreview(command: string): string {

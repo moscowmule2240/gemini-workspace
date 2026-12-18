@@ -100,13 +100,15 @@ class McpSessionEntry implements SessionTaskContext {
 
 export function buildServerInstructions(
   holdMs: number,
-  options: { skillsSection?: string; codeModeEnabled?: boolean } = {},
+  options: { skillsSection?: string; codeModeEnabled?: boolean; attachesRepoInstructions?: boolean } = {},
 ): string {
   const holdSeconds = Math.round(holdMs / 1000);
   const parts = [
     "These tools run directly on the owner's Mac with full local filesystem and zsh permissions, matching Antigravity (agy) tool semantics.",
     "Always pass absolute file paths to read_file, write_file, and edit_file; no workspace-open step is needed.",
-    "Before making changes in an unfamiliar repository, check whether AGENTS.md or CLAUDE.md exists at its root with read_file and follow its rules.",
+    options.attachesRepoInstructions
+      ? "Repository instruction files (AGENTS.md, or CLAUDE.md where a directory has none) from the repository root down to each path that read_file, write_file, edit_file and the batch tools touch are attached to their results; write_file, edit_file, apply_edits and run_checks return them without running the first time, so check the change and call again. run_command attaches nothing, so before changing files with commands, read the AGENTS.md (or CLAUDE.md where a directory has none) of each directory from the repository root down to where you work. Outside git repositories nothing is attached; read the AGENTS.md or CLAUDE.md there yourself."
+      : "Before making changes in an unfamiliar repository, check whether AGENTS.md or CLAUDE.md exists at its root with read_file and follow its rules.",
     `Non-daemon run_command calls automatically wait on the server for up to ${holdSeconds} seconds so most commands finish in one call.`,
     `If run_command exceeds ${holdSeconds} seconds and returns a background task id, call manage_task with Action "status" and that TaskId: the server holds each status check up to ${holdSeconds} seconds until the task finishes. Repeat until completion when your task depends on the output.`,
     "Completion notices for background tasks in your session are also appended to subsequent tool results.",
@@ -276,6 +278,14 @@ export class AgyBridge {
         agySessionId: targetEntry.sessionUuid.slice(0, 12),
         durationMs: Date.now() - callStart,
         isError,
+        // Which file a file tool touched, so a read of a long skill to its end can be followed in the log.
+        ...(this.logging.toolCalls && (name === "read_file" || name === "write_file" || name === "edit_file") && typeof args.Path === "string"
+          ? {
+              path: args.Path.slice(0, 512),
+              ...(typeof args.ByteOffset === "number" ? { byteOffset: args.ByteOffset } : {}),
+              ...(typeof args.StartLine === "number" ? { startLine: args.StartLine } : {}),
+            }
+          : {}),
         ...(name === "run_command" && this.logging.shellCommands && typeof args.CommandLine === "string"
           ? { command: commandPreview(args.CommandLine) }
           : {}),

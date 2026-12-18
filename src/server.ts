@@ -17,7 +17,34 @@ import { logEvent, requestIp, requestPath } from "./logger.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { discoverLocalSkills, formatSkillsForInstructions } from "./skills.js";
+import { isChangingCall, RepoInstructionTracker, toolTouchedPaths, type InstructionAttachment } from "./repo-instructions.js";
 import { GEMINI_WORKSPACE_VERSION } from "./version.js";
+
+const NOT_EXECUTED_NOTE =
+  "This call was not executed: the repository instructions above apply to the files it changes and had not been shown yet. Check the change against them, then make the call again.";
+
+// Which MCP session a request belongs to and what it asked for, to see how clients open and reuse sessions.
+// The session id (shortened) and whether a bearer token came are logged for every request to the MCP
+// handler, so refused ones (a DELETE answered 401) can be followed too. The JSON-RPC methods come from
+// the body, which anyone on the tunnel can send, so only authenticated requests log them, bounded.
+function mcpRequestFields(req: Request, res: Response): Record<string, unknown> {
+  if (!res.locals.mcpHandler) return {};
+  const sent = req.header("mcp-session-id")?.trim();
+  const issued = res.getHeader("mcp-session-id");
+  const authorization = req.header("authorization")?.trim() ?? "";
+  const auth = authorization === "" ? "none" : /^bearer\s/i.test(authorization) ? "bearer" : "other";
+  if (!res.locals.mcpAuthorized) return { mcpSessionId: sent ? sent.slice(0, 12) : null, auth };
+  const messages: unknown[] = Array.isArray(req.body) ? req.body.slice(0, 5) : req.body ? [req.body] : [];
+  const methods = messages
+    .map((m) => (typeof m === "object" && m !== null && typeof (m as { method?: unknown }).method === "string" ? (m as { method: string }).method.slice(0, 64) : undefined))
+    .filter((m): m is string => Boolean(m));
+  return {
+    mcpSessionId: sent ? sent.slice(0, 12) : null,
+    auth,
+    ...(typeof issued === "string" && issued !== sent ? { issuedSessionId: issued.slice(0, 12) } : {}),
+    ...(methods.length > 0 ? { rpc: methods.join(",") } : {}),
+  };
+}
 
 export interface RunningServer {
   app: express.Express;
@@ -54,6 +81,7 @@ export async function createServer(
         ip: requestIp(req, config.logging.trustProxy) ?? null,
         host: req.header("host") ?? null,
         userAgent: req.header("user-agent") ?? null,
+        ...mcpRequestFields(req, res),
       });
     });
     next();
@@ -92,10 +120,12 @@ export async function createServer(
     ? new ActivityStore(config.stateDir, config.activity.maxCalls)
     : undefined;
 
+  const repoInstructions = new RepoInstructionTracker();
   const discoveredSkills = discoverLocalSkills(config.skills);
   const instructions = buildServerInstructions(config.agy.holdMs, {
     skillsSection: formatSkillsForInstructions(discoveredSkills),
     codeModeEnabled: false,
+    attachesRepoInstructions: true,
   });
   const cachedAllTools = [
     ...(await bridge.listTools()),
@@ -130,6 +160,8 @@ export async function createServer(
   });
 
   app.all("/mcp", async (req, res) => {
+    // Express also routes /MCP and /mcp/ here; the request log keys on this mark, not on the path.
+    res.locals.mcpHandler = true;
     try {
       await new Promise<void>((resolveAuth, rejectAuth) => {
         const finished = () => resolveAuth();
@@ -146,6 +178,7 @@ export async function createServer(
         sendJsonRpcError(res, 401, -32001, "Unauthorized");
         return;
       }
+      res.locals.mcpAuthorized = true;
 
       if (req.method === "GET") {
         sendJsonRpcError(res, 405, -32000, "Method not allowed.");
@@ -156,6 +189,7 @@ export async function createServer(
 
       if (req.method === "DELETE") {
         bridge.dropMcpSession(incomingSessionId);
+        if (incomingSessionId) repoInstructions.forget(incomingSessionId);
         res.status(200).end();
         return;
       }
@@ -182,36 +216,63 @@ export async function createServer(
         tools: cachedAllTools,
       }));
 
-      mcpServer.setRequestHandler(CallToolRequestSchema, async (callReq) => {
+      mcpServer.setRequestHandler(CallToolRequestSchema, async (callReq, extra) => {
         const { name, arguments: rawToolArgs } = callReq.params;
         const toolArgs = rawToolArgs as Record<string, unknown> | undefined;
-        const t0 = Date.now();
-        let result: BridgeToolCallResult;
-        try {
-          if (isFastTool(name)) {
-            result = await callFastTool(name, toolArgs);
-          } else {
-            result = await bridge.callTool(incomingSessionId, name, toolArgs);
+        const sessionKey = incomingSessionId ?? "stateless";
+        const touchedPaths = toolTouchedPaths(name, toolArgs);
+        const changing = isChangingCall(name, toolArgs);
+        // Disabled tools fail on their own; holding them back for instructions would only ask for a retry that fails.
+        const runnable = isFastTool(name) || bridge.isToolExposed(name);
+        const attachInstructions = async (): Promise<InstructionAttachment> => {
+          try {
+            return await repoInstructions.attachmentFor(sessionKey, touchedPaths, changing ? { name, args: toolArgs } : undefined);
+          } catch {
+            // Attaching instructions must never fail a primary tool call.
+            return { text: "", holdChange: false, shown: [] };
           }
-        } catch (error) {
+        };
+
+        let result: BridgeToolCallResult | undefined;
+        // A changing call does not run until the instructions for the paths it changes have been read,
+        // so the first change in a directory already follows them.
+        const preAttachment = changing && runnable ? await attachInstructions() : undefined;
+        const t0 = Date.now();
+        const held = Boolean(preAttachment?.holdChange);
+        if (held) {
           result = {
-            content: [
-              {
-                type: "text" as const,
-                text: error instanceof Error ? error.message : String(error),
-              },
-            ],
+            content: [{ type: "text" as const, text: NOT_EXECUTED_NOTE }],
             isError: true,
           };
+        } else {
+          try {
+            if (isFastTool(name)) {
+              result = await callFastTool(name, toolArgs);
+            } else {
+              result = await bridge.callTool(incomingSessionId, name, toolArgs);
+            }
+          } catch (error) {
+            result = {
+              content: [
+                {
+                  type: "text" as const,
+                  text: error instanceof Error ? error.message : String(error),
+                },
+              ],
+              isError: true,
+            };
+          }
         }
 
         const durationMs = Date.now() - t0;
-        if (isFastTool(name)) {
+        // The bridge logs its own tools; fast tools and calls held back here are logged by the server.
+        if (isFastTool(name) || held) {
           logEvent(config.logging, "info", "tool_call", {
             tool: name,
-            mcpSessionId: (incomingSessionId ?? "stateless").slice(0, 12),
+            mcpSessionId: sessionKey.slice(0, 12),
             durationMs,
             isError: Boolean(result.isError),
+            ...(held ? { heldForInstructions: true } : {}),
           });
         }
 
@@ -233,7 +294,14 @@ export async function createServer(
           }
         }
 
-        return result;
+        const attachment = preAttachment ?? (!changing && runnable && !extra.signal.aborted ? await attachInstructions() : undefined);
+        if (!attachment?.text) return result;
+        if (extra.signal.aborted) {
+          // The client is gone; the instructions were not seen, so the next call brings them again.
+          repoInstructions.withdraw(sessionKey, attachment);
+          return result;
+        }
+        return { ...result, content: [{ type: "text" as const, text: attachment.text }, ...result.content] };
       });
 
       res.on("close", () => {
