@@ -21,7 +21,7 @@ import { isChangingCall, RepoInstructionTracker, toolTouchedPaths, type Instruct
 import { GEMINI_WORKSPACE_VERSION } from "./version.js";
 
 const NOT_EXECUTED_NOTE =
-  "This call was not executed: the repository instructions above apply to the files it changes and had not been shown yet. Check the change against them, then make the call again.";
+  "This call was not executed: the instructions above apply to the files it changes and had not been shown yet. Check the change against them, then make the call again.";
 
 // Which MCP session a request belongs to and what it asked for, to see how clients open and reuse sessions.
 // The session id (shortened) and whether a bearer token came are logged for every request to the MCP
@@ -120,12 +120,29 @@ export async function createServer(
     ? new ActivityStore(config.stateDir, config.activity.maxCalls)
     : undefined;
 
-  const repoInstructions = new RepoInstructionTracker();
+  const SKILLS_CACHE_TTL_MS = 30_000;
+  let cachedSkillsText = "";
+  let cachedSkillsAt = -Infinity;
+  const formatCurrentSkills = config.skills.attachToToolResult
+    ? () => {
+        const now = Date.now();
+        if (now - cachedSkillsAt < SKILLS_CACHE_TTL_MS && now >= cachedSkillsAt) {
+          return cachedSkillsText;
+        }
+        cachedSkillsText = formatSkillsForInstructions(discoverLocalSkills(config.skills), config.skills.maxPromptChars);
+        cachedSkillsAt = now;
+        return cachedSkillsText;
+      }
+    : undefined;
+  const repoInstructions = new RepoInstructionTracker(config.instructions.globalFiles, formatCurrentSkills);
   const discoveredSkills = discoverLocalSkills(config.skills);
   const instructions = buildServerInstructions(config.agy.holdMs, {
-    skillsSection: formatSkillsForInstructions(discoveredSkills),
+    skillsSection: config.skills.attachToToolResult
+      ? undefined
+      : formatSkillsForInstructions(discoveredSkills, config.skills.maxPromptChars),
     codeModeEnabled: false,
     attachesRepoInstructions: true,
+    environment: config.instructions.environment,
   });
   const cachedAllTools = [
     ...(await bridge.listTools()),

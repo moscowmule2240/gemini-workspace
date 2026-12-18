@@ -123,7 +123,10 @@ test(
       skills: {
         enabled: true,
         paths: [customSkillsDir],
+        maxPromptChars: 4_500,
+        attachToToolResult: false,
       },
+      instructions: { environment: null, globalFiles: [] },
       // Enabled on purpose: the exact tool list below proves the hardened server never exposes code mode.
       codeMode: {
         enabled: true,

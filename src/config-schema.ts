@@ -40,7 +40,21 @@ const agyConfigSchema = z.object({
 
 const skillsConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  // Explicit skill roots to scan; when empty, scans ~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.gemini-workspace/skills.
   paths: z.array(z.string().trim().min(1)).default([]),
+  // Characters of the skill list; 0 disables the char cap (subject to the 64 KiB UTF-8 byte safety limit).
+  maxPromptChars: z.number().int().min(0).default(4_500),
+  // HTTP server only: attach the skills list to the first tool result of each session instead of initialize.instructions
+  // (for clients like Gemini Web that truncate initialize.instructions at ~2,000 chars).
+  attachToToolResult: z.boolean().default(false),
+}).passthrough().prefault({});
+
+const instructionsConfigSchema = z.object({
+  // Replaces the opening sentence of the server instructions, which otherwise says the tools run on the owner's Mac.
+  environment: z.string().trim().min(1).nullable().default(null),
+  // HTTP server only: Markdown files attached, like a repository's AGENTS.md, to the first tool result of every session.
+  globalFiles: z.array(z.string().trim().min(1).refine((value) => value.startsWith("/") && value.toLowerCase().endsWith(".md"),
+    "Global instruction files must be absolute paths to .md files")).default([]),
 }).passthrough().prefault({});
 
 const codeModeConfigSchema = z.object({
@@ -99,6 +113,7 @@ export const geminiWorkspaceConfigSchema = z.object({
   storage: storageConfigSchema,
   agy: agyConfigSchema,
   skills: skillsConfigSchema,
+  instructions: instructionsConfigSchema,
   codeMode: codeModeConfigSchema,
   ui: uiConfigSchema,
   activity: activityConfigSchema,

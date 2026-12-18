@@ -70,8 +70,9 @@ export function createStdioMcpServer(options: StdioServerOptions): Server {
 
   const discoveredSkills = discoverLocalSkills(config.skills);
   const instructions = buildServerInstructions(config.agy.holdMs, {
-    skillsSection: formatSkillsForInstructions(discoveredSkills),
+    skillsSection: formatSkillsForInstructions(discoveredSkills, config.skills.maxPromptChars),
     codeModeEnabled: Boolean(codeMode),
+    environment: config.instructions.environment,
   });
 
   const server = new Server(

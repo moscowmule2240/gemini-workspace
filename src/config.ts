@@ -30,7 +30,8 @@ export interface ServerConfig {
   allowedHosts: string[];
   publicBaseUrl: string;
   agy: AgyBridgeConfig;
-  skills: { enabled: boolean; paths: string[] };
+  skills: { enabled: boolean; paths: string[]; maxPromptChars: number; attachToToolResult: boolean };
+  instructions: { environment: string | null; globalFiles: string[] };
   codeMode: { enabled: boolean };
   ui: { enabled: boolean };
   activity: { enabled: boolean; maxCalls: number };
@@ -121,6 +122,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     skills: {
       enabled: stored.skills.enabled,
       paths: stored.skills.paths,
+      maxPromptChars: stored.skills.maxPromptChars,
+      attachToToolResult: stored.skills.attachToToolResult,
+    },
+    instructions: {
+      environment: stored.instructions.environment,
+      globalFiles: stored.instructions.globalFiles.map((file) => resolve(file)),
     },
     codeMode: {
       enabled: env.GEMINI_WORKSPACE_CODE_MODE === "0"

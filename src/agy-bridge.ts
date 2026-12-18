@@ -100,24 +100,23 @@ class McpSessionEntry implements SessionTaskContext {
 
 export function buildServerInstructions(
   holdMs: number,
-  options: { skillsSection?: string; codeModeEnabled?: boolean; attachesRepoInstructions?: boolean } = {},
+  options: { skillsSection?: string; codeModeEnabled?: boolean; attachesRepoInstructions?: boolean; environment?: string | null } = {},
 ): string {
   const holdSeconds = Math.round(holdMs / 1000);
+  // Keep the base instructions well under ~2,000 chars: Gemini's MCP client truncates initialize.instructions there.
   const parts = [
-    "These tools run directly on the owner's Mac with full local filesystem and zsh permissions, matching Antigravity (agy) tool semantics.",
-    "Always pass absolute file paths to read_file, write_file, and edit_file; no workspace-open step is needed.",
+    options.environment ?? "These tools run directly on the owner's Mac with full local filesystem and zsh permissions, matching Antigravity (agy) tool semantics.",
+    "Pass absolute paths to read_file, write_file, and edit_file; no workspace-open step is needed.",
     options.attachesRepoInstructions
-      ? "Repository instruction files (AGENTS.md, or CLAUDE.md where a directory has none) from the repository root down to each path that read_file, write_file, edit_file and the batch tools touch are attached to their results; write_file, edit_file, apply_edits and run_checks return them without running the first time, so check the change and call again. run_command attaches nothing, so before changing files with commands, read the AGENTS.md (or CLAUDE.md where a directory has none) of each directory from the repository root down to where you work. Outside git repositories nothing is attached; read the AGENTS.md or CLAUDE.md there yourself."
+      ? "Global instructions (and the skills list, when configured) are attached to the first tool result of each session. Repository AGENTS.md (or CLAUDE.md) files from the repo root down to touched paths are also attached; the first changing call (write_file, edit_file, apply_edits, run_checks) returns them without running, so review and call again. run_command attaches no repo files, and nothing is attached outside git repos: read AGENTS.md/CLAUDE.md from the root down (or in non-git dirs) yourself."
       : "Before making changes in an unfamiliar repository, check whether AGENTS.md or CLAUDE.md exists at its root with read_file and follow its rules.",
-    `Non-daemon run_command calls automatically wait on the server for up to ${holdSeconds} seconds so most commands finish in one call.`,
-    `If run_command exceeds ${holdSeconds} seconds and returns a background task id, call manage_task with Action "status" and that TaskId: the server holds each status check up to ${holdSeconds} seconds until the task finishes. Repeat until completion when your task depends on the output.`,
-    "Completion notices for background tasks in your session are also appended to subsequent tool results.",
-    "Batch tools (always pass an absolute `cwd`): `batch_search` packs up to 20 text/regex/glob/fuzzy/read-only git queries into one call; `quick_outline` / `read_slices` map symbol line ranges in large files before ranged read_file; `apply_edits` applies atomic multi-hunk edits across files with an optional verify command; `run_checks` runs several independent commands (typecheck, lint, tests) concurrently with compact output.",
+    `run_command waits up to ${holdSeconds}s before returning a TaskId; poll with manage_task(Action="status") (also waits up to ${holdSeconds}s) until done. Completion notices appear on later tool results.`,
+    "Batch tools (absolute `cwd`): `batch_search` (up to 20 search/glob/git queries), `quick_outline` / `read_slices` (symbol/line reads), `apply_edits` (atomic multi-file edits + optional verify), `run_checks` (parallel lint/typecheck/tests).",
   ];
 
   if (options.codeModeEnabled) {
     parts.push(
-      "When you need to chain or fan out many local file/command operations in a single turn, prefer `execute` (Code Mode) to run an async JS snippet calling `tools.read_file` / `tools.edit_file` / `tools.run_command` and return the aggregated result.",
+      "Prefer `execute` (Code Mode) to chain or fan out many local file/command operations in one turn.",
     );
   }
 
