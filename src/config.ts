@@ -21,6 +21,8 @@ export interface AgyBridgeConfig {
 }
 
 export interface ServerConfig {
+  serverName: string;
+  displayName: string;
   configDir: string;
   stateDir: string;
   host: string;
@@ -78,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     : resolveDefaultAgyBin(env);
 
   return {
+    serverName: stored.server.name,
+    displayName: stored.server.displayName,
     configDir: files.dir,
     stateDir,
     host,

@@ -14,7 +14,7 @@ import { AgyBridge, buildServerInstructions, type BridgeToolCallResult } from ".
 import { callFastTool, fastToolDefinitions, isFastTool } from "./fast-tools.js";
 import { loadConfig, type ServerConfig } from "./config.js";
 import { logEvent, requestIp, requestPath } from "./logger.js";
-import { SingleUserOAuthProvider } from "./oauth-provider.js";
+import { canonicalScopes, SingleUserOAuthProvider } from "./oauth-provider.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { discoverLocalSkills, formatSkillsForInstructions } from "./skills.js";
 import { isChangingCall, RepoInstructionTracker, toolTouchedPaths, type InstructionAttachment } from "./repo-instructions.js";
@@ -100,11 +100,12 @@ export async function createServer(
 
   const mcpUrl = new URL("/mcp", config.publicBaseUrl);
   const resourceServerUrl = resourceUrlFromServerUrl(mcpUrl);
-  const oauthProvider = new SingleUserOAuthProvider(config.oauth, mcpUrl, config.stateDir);
+  const supportedScopes = canonicalScopes(config.oauth.scopes);
+  const oauthProvider = new SingleUserOAuthProvider(config.oauth, mcpUrl, config.stateDir, config.displayName);
 
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
-    requiredScopes: [config.oauth.scopes[0] ?? "gemini-workspace"],
+    requiredScopes: [supportedScopes[0] ?? "workspace-mcp"],
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
   });
 
@@ -159,15 +160,16 @@ export async function createServer(
       issuerUrl: new URL(config.publicBaseUrl),
       baseUrl: new URL(config.publicBaseUrl),
       resourceServerUrl,
-      scopesSupported: config.oauth.scopes,
-      resourceName: "Gemini Workspace",
+      scopesSupported: supportedScopes,
+      resourceName: config.displayName,
     }),
   );
 
   app.get("/healthz", (_req, res) => {
     res.json({
       ok: true,
-      name: "gemini-workspace",
+      name: config.serverName,
+      displayName: config.displayName,
       version: GEMINI_WORKSPACE_VERSION,
       activeSessions: bridge.activeSessionCount(),
       skillsCount: discoveredSkills.length,
@@ -222,7 +224,7 @@ export async function createServer(
       });
 
       const mcpServer = new Server(
-        { name: "gemini-workspace", version: GEMINI_WORKSPACE_VERSION },
+        { name: config.serverName, title: config.displayName, version: GEMINI_WORKSPACE_VERSION },
         {
           capabilities: { tools: {} },
           instructions,
@@ -401,7 +403,7 @@ async function isMainModule(): Promise<boolean> {
 if (await isMainModule()) {
   const { app, config, close } = await createServer();
   const httpServer = app.listen(config.listenPort, config.host, () => {
-    console.log(`gemini-workspace listening on http://${config.host}:${config.listenPort}/mcp`);
+    console.log(`${config.serverName} listening on http://${config.host}:${config.listenPort}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
     console.log(`agy binary: ${config.agy.bin}`);
     console.log(`agy workspace: ${config.agy.workspace}`);
@@ -416,7 +418,7 @@ if (await isMainModule()) {
     void shutdownHttpServer(httpServer, close)
       .then(() => process.exit(0))
       .catch((error) => {
-        console.error("gemini-workspace shutdown failed", error);
+        console.error(`${config.serverName} shutdown failed`, error);
         process.exit(1);
       });
   };

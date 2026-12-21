@@ -77,21 +77,21 @@ export class SqliteOAuthStore {
     maxClients = Number.POSITIVE_INFINITY,
   ): OAuthClientInformationFull {
     if (!client.redirect_uris.every((uri) => redirectUriAllowed(String(uri), allowedRedirectUris))) {
-      throw new InvalidRequestError("Client redirect_uri is not allowed for this Gemini Workspace server");
+      throw new InvalidRequestError("Client redirect_uri is not allowed for this Workspace MCP server");
     }
 
     const registeredCount = (this.database.sqlite
       .prepare("select count(*) as n from oauth_clients where coalesce(json_extract(client_json, '$.gemini_workspace_static'), 0) = 0")
       .get() as { n: number }).n;
     if (registeredCount >= maxClients) {
-      throw new InvalidRequestError("Too many registered clients for this Gemini Workspace server");
+      throw new InvalidRequestError("Too many registered clients for this Workspace MCP server");
     }
 
     const now = Math.floor(Date.now() / 1000);
 
     const registered: OAuthClientInformationFull = {
       ...client,
-      client_id: `gemini-workspace-${randomUUID()}`,
+      client_id: `workspace-mcp-${randomUUID()}`,
       client_id_issued_at: now,
       token_endpoint_auth_method: client.token_endpoint_auth_method ?? "none",
       grant_types: client.grant_types ?? ["authorization_code", "refresh_token"],
@@ -279,7 +279,6 @@ export class SqliteOAuthClientsStore implements OAuthRegisteredClientsStore {
     return {
       client_id: staticClient.clientId,
       client_secret: staticClient.clientSecret,
-      client_name: "Gemini",
       redirect_uris: this.policy.allowedRedirectUris,
       token_endpoint_auth_method: "client_secret_post",
       grant_types: ["authorization_code", "refresh_token"],

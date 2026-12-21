@@ -43,15 +43,17 @@ test("grace reuse keeps the client, scope, and resource checks", async (t) => {
   await testGraceDoesNotRelaxRefreshPolicy(await fixture(t));
 });
 
-test("tokens issued with the legacy devspace scope keep working and refresh to gemini-workspace", async (t) => {
+test("tokens issued with legacy devspace or gemini-workspace scopes keep working and refresh to workspace-mcp", async (t) => {
   const provider = new SingleUserOAuthProvider(baseConfig, serverUrl, join(await fixture(t), "legacy"));
   try {
-    const { client, tokens } = await issueInitialTokens(provider, ["devspace"]);
-    assert.deepEqual((await provider.verifyAccessToken(tokens.access_token)).scopes, ["gemini-workspace"]);
+    for (const legacyScope of ["devspace", "gemini-workspace"]) {
+      const { client, tokens } = await issueInitialTokens(provider, [legacyScope]);
+      assert.deepEqual((await provider.verifyAccessToken(tokens.access_token)).scopes, ["workspace-mcp"]);
 
-    const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token, ["devspace"]);
-    assert.equal(refreshed.scope, "gemini-workspace");
-    assert.deepEqual((await provider.verifyAccessToken(refreshed.access_token)).scopes, ["gemini-workspace"]);
+      const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token, [legacyScope]);
+      assert.equal(refreshed.scope, "workspace-mcp");
+      assert.deepEqual((await provider.verifyAccessToken(refreshed.access_token)).scopes, ["workspace-mcp"]);
+    }
   } finally {
     provider.close();
   }

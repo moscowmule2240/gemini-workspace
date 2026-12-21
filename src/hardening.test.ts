@@ -709,3 +709,87 @@ test("global instructions reach the first result of every session, and every ski
   assert.match(direct.texts[0]!, /skill-40/);
   assert.equal(await readFile(directPath, "utf8"), "written\n");
 });
+
+test("server metadata, OAuth consent page, /healthz, and MCP serverInfo use generic defaults and honor server.name / server.displayName", async (t) => {
+  const defaultHarness = await startHarness(t, {});
+  const defaultProtected = (await (
+    await fetch(`${defaultHarness.baseUrl}/.well-known/oauth-protected-resource/mcp`)
+  ).json()) as { resource_name: string; scopes_supported: string[] };
+  assert.equal(defaultProtected.resource_name, "Workspace MCP");
+  assert.deepEqual(defaultProtected.scopes_supported, ["workspace-mcp"]);
+
+  const defaultHealth = (await (await fetch(`${defaultHarness.baseUrl}/healthz`)).json()) as {
+    name: string;
+    displayName: string;
+  };
+  assert.equal(defaultHealth.name, "workspace-mcp");
+  assert.equal(defaultHealth.displayName, "Workspace MCP");
+
+  const defaultClient = await connectMcp(t, defaultHarness);
+  assert.equal(defaultClient.getServerVersion()?.name, "workspace-mcp");
+  assert.equal(defaultClient.getServerVersion()?.title, "Workspace MCP");
+
+  const customRedirectUri = "https://client.example.com/callback";
+  const customHarness = await startHarness(
+    t,
+    {
+      server: {
+        host: "127.0.0.1",
+        port: 7676,
+        publicBaseUrl: PUBLIC_BASE_URL,
+        name: "moscowmule-dev",
+        displayName: 'Moscowmule <Dev> & "Lab"',
+      },
+      oauth: {
+        allowedRedirectUris: [customRedirectUri, REDIRECT_URI],
+        dynamicRegistration: false,
+        staticClient: { clientId: "moscowmule-dev-static" },
+      },
+    },
+    { GEMINI_WORKSPACE_OAUTH_CLIENT_SECRET: STATIC_CLIENT_SECRET },
+  );
+  const customProtected = (await (
+    await fetch(`${customHarness.baseUrl}/.well-known/oauth-protected-resource/mcp`)
+  ).json()) as { resource_name: string; scopes_supported: string[] };
+  assert.equal(customProtected.resource_name, 'Moscowmule <Dev> & "Lab"');
+  assert.deepEqual(customProtected.scopes_supported, ["workspace-mcp"]);
+
+  const customHealth = (await (await fetch(`${customHarness.baseUrl}/healthz`)).json()) as {
+    name: string;
+    displayName: string;
+  };
+  assert.equal(customHealth.name, "moscowmule-dev");
+  assert.equal(customHealth.displayName, 'Moscowmule <Dev> & "Lab"');
+
+  const challenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
+  const authorizeParams = new URLSearchParams({
+    response_type: "code",
+    client_id: "moscowmule-dev-static",
+    redirect_uri: customRedirectUri,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    resource: `${PUBLIC_BASE_URL}/mcp`,
+    scope: "workspace-mcp",
+  });
+  const consentRes = await fetch(`${customHarness.baseUrl}/authorize?${authorizeParams.toString()}`);
+  assert.equal(consentRes.status, 200);
+  const consentHtml = await consentRes.text();
+  assert.match(consentHtml, /<title>Connect Moscowmule &lt;Dev&gt; &amp; &quot;Lab&quot;<\/title>/);
+  assert.match(consentHtml, /<h1>Connect Moscowmule &lt;Dev&gt; &amp; &quot;Lab&quot;<\/h1>/);
+  assert.match(consentHtml, /<dt>Client<\/dt><dd>moscowmule-dev-static<\/dd>/);
+  assert.match(consentHtml, />Authorize Moscowmule &lt;Dev&gt; &amp; &quot;Lab&quot;<\/button>/);
+  assert.doesNotMatch(consentHtml, /Gemini|ChatGPT/i);
+
+  const tokenRes = await exchangeCode(customHarness, "moscowmule-dev-static", { secretInBody: STATIC_CLIENT_SECRET });
+  assert.equal(tokenRes.status, 200, await tokenRes.clone().text());
+  const { access_token: customAccessToken } = (await tokenRes.json()) as { access_token: string };
+  const customClient = new Client({ name: "hardening-test", version: "0.0.0" });
+  await customClient.connect(
+    new StreamableHTTPClientTransport(new URL(`${customHarness.baseUrl}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${customAccessToken}` } },
+    }),
+  );
+  t.after(() => customClient.close());
+  assert.equal(customClient.getServerVersion()?.name, "moscowmule-dev");
+  assert.equal(customClient.getServerVersion()?.title, 'Moscowmule <Dev> & "Lab"');
+});

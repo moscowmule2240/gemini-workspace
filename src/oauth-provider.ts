@@ -61,15 +61,20 @@ function htmlEscape(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+const DEFAULT_DISPLAY_NAME = "Workspace MCP";
+const DEFAULT_SCOPE = "workspace-mcp";
+
 function formHtml(params: {
   error?: string;
+  displayName: string;
   clientName: string;
   scopes: string[];
   resource?: URL;
   fields: Record<string, string | undefined>;
 }): string {
-  const scopeText = params.scopes.length > 0 ? params.scopes.join(" ") : "gemini-workspace";
-  const resourceText = params.resource?.href ?? "Gemini Workspace MCP endpoint";
+  const escapedDisplayName = htmlEscape(params.displayName);
+  const scopeText = params.scopes.length > 0 ? params.scopes.join(" ") : DEFAULT_SCOPE;
+  const resourceText = params.resource?.href ?? `${params.displayName} MCP endpoint`;
 
   const error = params.error
     ? `<p class="error">${htmlEscape(params.error)}</p>`
@@ -85,7 +90,7 @@ function formHtml(params: {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Connect Gemini Workspace</title>
+    <title>Connect ${escapedDisplayName}</title>
     <style>
       body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
       main { max-width: 440px; margin: 12vh auto; padding: 32px; background: #111827; border: 1px solid #334155; border-radius: 18px; box-shadow: 0 24px 80px rgba(0,0,0,.35); }
@@ -103,8 +108,8 @@ function formHtml(params: {
   </head>
   <body>
     <main>
-      <h1>Connect Gemini Workspace</h1>
-      <p class="warning">Only approve this if you are intentionally connecting your own ChatGPT or MCP client to this local machine.</p>
+      <h1>Connect ${escapedDisplayName}</h1>
+      <p class="warning">Only approve this if you are intentionally connecting your own MCP client to this server.</p>
       ${error}
       <dl>
         <dt>Client</dt><dd>${htmlEscape(params.clientName)}</dd>
@@ -115,7 +120,7 @@ function formHtml(params: {
 ${hiddenFields}
         <label for="owner_token">Owner password</label>
         <input id="owner_token" name="owner_token" type="password" autocomplete="current-password" autofocus required />
-        <button type="submit">Authorize Gemini Workspace</button>
+        <button type="submit">Authorize ${escapedDisplayName}</button>
       </form>
     </main>
   </body>
@@ -126,11 +131,14 @@ function requestedScopesAllowed(requested: string[], supported: string[]): boole
   return requested.every((scope) => supported.includes(scope));
 }
 
-// Tokens issued before the rename carry the old "devspace" scope.
-const LEGACY_SCOPE_ALIASES: Readonly<Record<string, string>> = { devspace: "gemini-workspace" };
+// Tokens issued before the renames carry the old "devspace" or "gemini-workspace" scope.
+const LEGACY_SCOPE_ALIASES: Readonly<Record<string, string>> = {
+  devspace: DEFAULT_SCOPE,
+  "gemini-workspace": DEFAULT_SCOPE,
+};
 
 export function canonicalScopes(scopes: string[]): string[] {
-  return [...new Set(scopes.map((scope) => LEGACY_SCOPE_ALIASES[scope] ?? scope))];
+  return [...new Set(scopes.map((scope) => (Object.hasOwn(LEGACY_SCOPE_ALIASES, scope) ? LEGACY_SCOPE_ALIASES[scope]! : scope)))];
 }
 
 const TOKEN_CACHE_TTL_MS = 30_000;
@@ -145,11 +153,17 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
   private readonly resourceServerUrl: URL;
   private readonly allowedResourceUrls: Set<string>;
 
+  private readonly config: OAuthConfig;
+  private readonly displayName: string;
+
   constructor(
-    private readonly config: OAuthConfig,
+    config: OAuthConfig,
     resourceServerUrl: URL,
     stateDir: string,
+    displayName = DEFAULT_DISPLAY_NAME,
   ) {
+    this.config = { ...config, scopes: canonicalScopes(config.scopes) };
+    this.displayName = displayName;
     this.resourceServerUrl = resourceUrlFromServerUrl(resourceServerUrl);
     this.allowedResourceUrls = new Set(
       config.allowedResourceUrls.map((url) => resourceUrlFromServerUrl(url).href),
@@ -182,6 +196,7 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       res.status(200).setHeader("Content-Type", "text/html; charset=utf-8");
       res.send(
         formHtml({
+          displayName: this.displayName,
           clientName: client.client_name ?? client.client_id,
           scopes: params.scopes ?? this.config.scopes,
           resource: params.resource,
@@ -200,6 +215,7 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       res.send(
         formHtml({
           error: "Too many failed attempts. Try again later.",
+          displayName: this.displayName,
           clientName: client.client_name ?? client.client_id,
           scopes: params.scopes ?? this.config.scopes,
           resource: params.resource,
@@ -218,6 +234,7 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       res.send(
         formHtml({
           error: "The Owner password was not accepted.",
+          displayName: this.displayName,
           clientName: client.client_name ?? client.client_id,
           scopes: params.scopes ?? this.config.scopes,
           resource: params.resource,
