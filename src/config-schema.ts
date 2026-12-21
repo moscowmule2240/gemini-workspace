@@ -13,7 +13,11 @@ export const DEFAULT_AGY_EXPOSED_TOOLS = [
   "manage_task",
 ] as const;
 
+const NO_CONTROL_CHARS_RE = /^[^\x00-\x1f\x7f]+$/;
+
 const serverConfigSchema = z.object({
+  name: z.string().trim().min(1).max(64).regex(NO_CONTROL_CHARS_RE).default("workspace-mcp"),
+  displayName: z.string().trim().min(1).max(64).regex(NO_CONTROL_CHARS_RE).default("Workspace MCP"),
   host: z.string().trim().min(1).default("127.0.0.1"),
   port: z.number().int().min(1).max(65_535).default(7676),
   publicBaseUrl: z.string().url().nullable().default(null),
@@ -84,7 +88,7 @@ const oauthConfigSchema = z.object({
   accessTokenTtlSeconds: z.number().int().positive().default(60 * 60),
   refreshTokenTtlSeconds: z.number().int().positive().default(30 * 24 * 60 * 60),
   refreshTokenGraceSeconds: z.number().int().min(0).max(600).default(300),
-  scopes: z.array(z.string().trim().min(1)).min(1).default(["gemini-workspace"]),
+  scopes: z.array(z.string().trim().min(1)).min(1).default(["workspace-mcp"]),
   allowedResourceUrls: z.array(z.string().trim().url().refine((value) => {
     const url = URL.parse(value);
     return url !== null && (url.protocol === "https:"

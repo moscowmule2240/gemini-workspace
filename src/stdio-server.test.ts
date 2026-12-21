@@ -19,6 +19,8 @@ interface StdioHarness {
 function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
   const workspace = join(root, "workspace");
   return {
+    serverName: "workspace-mcp",
+    displayName: "Workspace MCP",
     configDir: root,
     stateDir: join(root, "state"),
     host: "127.0.0.1",

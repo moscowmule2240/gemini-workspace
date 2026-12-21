@@ -73,7 +73,7 @@ function normalizeCommand(raw: string | undefined): Command {
 async function runServe(): Promise<void> {
   const { app, config, close } = await createServer();
   const httpServer = app.listen(config.listenPort, config.host, () => {
-    console.log(`gemini-workspace agy-bridge listening on http://${config.host}:${config.listenPort}/mcp`);
+    console.log(`${config.serverName} agy-bridge listening on http://${config.host}:${config.listenPort}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
     console.log(`agy binary: ${config.agy.bin}`);
     console.log(`agy workspace: ${config.agy.workspace}`);
@@ -87,7 +87,7 @@ async function runServe(): Promise<void> {
     void shutdownHttpServer(httpServer, close)
       .then(() => process.exit(0))
       .catch((error) => {
-        console.error("gemini-workspace shutdown failed", error);
+        console.error(`${config.serverName} shutdown failed`, error);
         process.exit(1);
       });
   };

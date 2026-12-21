@@ -89,6 +89,8 @@ test(
     //   2) a command exceeding holdMs (finishes at 8.5s > 6s holdMs) returning a TaskId and completing via manage_task(status).
     const ownerToken = "test-owner-password-at-least-16-chars";
     const baseServerConfig: ServerConfig = {
+      serverName: "workspace-mcp",
+      displayName: "Workspace MCP",
       configDir: root,
       stateDir,
       host: "127.0.0.1",

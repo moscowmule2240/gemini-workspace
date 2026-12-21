@@ -76,7 +76,7 @@ export function createStdioMcpServer(options: StdioServerOptions): Server {
   });
 
   const server = new Server(
-    { name: "gemini-workspace", version: GEMINI_WORKSPACE_VERSION },
+    { name: config.serverName, title: config.displayName, version: GEMINI_WORKSPACE_VERSION },
     { capabilities: { tools: {} }, instructions },
   );
 
